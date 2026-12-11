@@ -314,6 +314,60 @@ flowchart LR
 }
 ```
 
+### 群发接口的 Server 模式
+
+> [!IMPORTANT]
+>
+> 官方 `wenyan serve` 没有提供群发接口。本项目的 `wenyan-mcp --serve` 在官方 Server 之上补充了 `/mass/*` 路由，并把 `/health`、`/verify`、`/upload`、`/publish` 代理给官方 Server，因此客户端只需要配置一个 `--server` 地址。
+
+在服务器上同时启动官方 Server（负责草稿发布）和扩展 Server（负责群发）：
+
+```bash
+# 终端 1：官方 Server（发布草稿）
+WECHAT_APP_ID=your_app_id WECHAT_APP_SECRET=your_app_secret \
+  wenyan serve --port 3000 --api-key your-api-key
+
+# 终端 2：本项目的扩展 Server（群发 + 代理官方接口）
+wenyan-mcp --serve --port 8080 --api-key your-api-key --upstream http://127.0.0.1:3000
+```
+
+参数说明：
+
+| 参数 | 说明 |
+| ---- | ---- |
+| `--serve` | 以 HTTP Server 模式启动（默认仍是 stdio MCP 模式） |
+| `--port` | 监听端口，默认 3000 |
+| `--api-key` | 接口鉴权密钥，客户端需通过 `--api-key` 传入相同值 |
+| `--api-key-file` | 从文件读取鉴权密钥（与 `--api-key` 互斥） |
+| `--upstream` | 官方 `wenyan serve` 地址；配置后 `/upload`、`/publish` 等请求会被代理过去 |
+
+群发路由：
+
+```
+POST /mass/sendall
+POST /mass/send
+POST /mass/preview
+POST /mass/get
+POST /mass/delete
+POST /mass/speed/get
+POST /mass/speed/set
+```
+
+客户端配置（与官方 Server 模式完全一致）：
+
+```json
+{
+  "mcpServers": {
+    "wenyan-mcp": {
+      "command": "wenyan-mcp",
+      "args": ["--server", "http://服务器IP:8080", "--api-key", "your-api-key"]
+    }
+  }
+}
+```
+
+这样 `publish_article` 会经扩展 Server 代理到官方 Server，而 `mass_*` 群发工具由扩展 Server 直接调用微信 API，运行 MCP 的本地机器无需再加入微信 IP 白名单。
+
 ## 多公众号发布（进阶）
 
 > [!IMPORTANT]

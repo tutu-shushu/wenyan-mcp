@@ -31,6 +31,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "serve": "node dist/index.js --serve",
     "inspector": "pnpm build && node ./run-inspector.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --fix",

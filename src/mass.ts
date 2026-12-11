@@ -1,21 +1,38 @@
-import { getAccessToken, postWechatApi } from "./wechatApi.js";
-import { buildMcpResponse } from "./utils.js";
+import { callMassApi, type MassEndpoint } from "./massCore.js";
+import { buildMcpResponse, globalStates } from "./utils.js";
 
-const MASS_SENDALL_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/sendall";
-const MASS_SEND_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/send";
-const MASS_PREVIEW_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/preview";
-const MASS_GET_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/get";
-const MASS_DELETE_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/delete";
-const MASS_SPEED_GET_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/speed/get";
-const MASS_SPEED_SET_URL = "https://api.weixin.qq.com/cgi-bin/message/mass/speed/set";
-
-const MASS_ERROR_HINTS: Record<number, string> = {
-    48001: "公众号未获得群发接口权限。群发接口仅对已认证的订阅号/服务号（含企业认证）开放。",
-    40007: "media_id 非法，请确认素材库中存在该 media_id。",
-    43004: "目标用户未关注公众号或拒绝接收消息。",
-    45002: "消息内容超过长度限制（文本最长 2048 字节，其它类型素材最长 20000 字节）。",
-    45008: "media 大小超过限制。",
-};
+/**
+ * In client (--server) mode, forward the already-built WeChat payload to the
+ * remote Wenyan mass endpoint. The remote server holds the credentials and
+ * performs the actual WeChat API call.
+ */
+async function executeMass(
+    endpoint: MassEndpoint,
+    payload: Record<string, unknown>,
+    appId?: string,
+): Promise<any> {
+    if (globalStates.isClientMode) {
+        if (!globalStates.serverUrl) {
+            throw new Error("Missing server URL. Usage: --server <server_url>");
+        }
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (globalStates.apiKey) {
+            headers["x-api-key"] = globalStates.apiKey;
+        }
+        const baseUrl = globalStates.serverUrl.replace(/\/$/, "");
+        const res = await fetch(`${baseUrl}/mass/${endpoint}`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ ...payload, app_id: appId || undefined }),
+        });
+        const data: any = await res.json().catch(() => ({}));
+        if (!res.ok || data.code === -1 || data.success === false) {
+            throw new Error(data.desc || data.error || data.errmsg || `远端群发接口调用失败: HTTP ${res.status}`);
+        }
+        return data.data;
+    }
+    return await callMassApi(endpoint, payload, appId);
+}
 
 const MASS_MESSAGE_PROPERTIES = {
     msgtype: {
@@ -235,7 +252,6 @@ export const MASS_SPEED_SET_SCHEMA = {
 } as const;
 
 export async function massSendAll(args: Record<string, any>, appId?: string) {
-    const accessToken = await getAccessToken(appId);
     const isToAll = Boolean(args.is_to_all);
     const tagId = Number(args.tag_id);
     if (!isToAll && Number.isNaN(tagId)) {
@@ -249,14 +265,13 @@ export async function massSendAll(args: Record<string, any>, appId?: string) {
         ...buildMassMessage(args),
         ...(args.send_ignore_reprint !== undefined ? { send_ignore_reprint: Number(args.send_ignore_reprint) } : {}),
     };
-    const data = await postWechatApi(MASS_SENDALL_URL, accessToken, body, MASS_ERROR_HINTS);
+    const data = await executeMass("sendall", body, appId);
     return buildMcpResponse(
         `群发任务提交成功。msg_id: ${data.msg_id}，msg_data_id: ${data.msg_data_id}。可使用 mass_get_status 查询发送进度，或使用 mass_delete 删除该群发。`,
     );
 }
 
 export async function massSend(args: Record<string, any>, appId?: string) {
-    const accessToken = await getAccessToken(appId);
     const openids = Array.isArray(args.openids) ? args.openids.map((v: unknown) => String(v)) : [];
     if (openids.length === 0) {
         throw new Error("必须提供 openids 参数（OpenID 列表，最多 10000 个）。");
@@ -266,14 +281,13 @@ export async function massSend(args: Record<string, any>, appId?: string) {
         ...buildMassMessage(args),
         ...(args.send_ignore_reprint !== undefined ? { send_ignore_reprint: Number(args.send_ignore_reprint) } : {}),
     };
-    const data = await postWechatApi(MASS_SEND_URL, accessToken, body, MASS_ERROR_HINTS);
+    const data = await executeMass("send", body, appId);
     return buildMcpResponse(
         `群发任务提交成功。msg_id: ${data.msg_id}。可使用 mass_get_status 查询发送进度，或使用 mass_delete 删除该群发。`,
     );
 }
 
 export async function massPreview(args: Record<string, any>, appId?: string) {
-    const accessToken = await getAccessToken(appId);
     const target: Record<string, string> = {};
     if (args.touser) {
         target.touser = String(args.touser);
@@ -286,29 +300,26 @@ export async function massPreview(args: Record<string, any>, appId?: string) {
         ...target,
         ...buildMassMessage(args),
     };
-    await postWechatApi(MASS_PREVIEW_URL, accessToken, body, MASS_ERROR_HINTS);
+    await executeMass("preview", body, appId);
     return buildMcpResponse(`预览消息已发送至 ${args.touser || args.towxname}，请查收确认效果后再进行正式群发。`);
 }
 
 export async function massGetStatus(msgId: number, appId?: string) {
-    const accessToken = await getAccessToken(appId);
-    const data = await postWechatApi(MASS_GET_URL, accessToken, { msg_id: msgId }, MASS_ERROR_HINTS);
+    const data = await executeMass("get", { msg_id: msgId }, appId);
     return buildMcpResponse(JSON.stringify(data, null, 2));
 }
 
 export async function massDelete(msgId: number, articleId?: number, appId?: string) {
-    const accessToken = await getAccessToken(appId);
     const body: Record<string, unknown> = {
         msg_id: msgId,
         ...(articleId !== undefined ? { article_id: articleId } : {}),
     };
-    await postWechatApi(MASS_DELETE_URL, accessToken, body, MASS_ERROR_HINTS);
+    await executeMass("delete", body, appId);
     return buildMcpResponse("群发消息删除成功，粉丝将不再看到该消息。");
 }
 
 export async function massSpeedGet(appId?: string) {
-    const accessToken = await getAccessToken(appId);
-    const data = await postWechatApi(MASS_SPEED_GET_URL, accessToken, {}, MASS_ERROR_HINTS);
+    const data = await executeMass("speed/get", {}, appId);
     return buildMcpResponse(`当前群发速度: ${data.speed}（0 最快，4 最慢）。`);
 }
 
@@ -316,7 +327,6 @@ export async function massSpeedSet(speed: number, appId?: string) {
     if (!Number.isInteger(speed) || speed < 0 || speed > 4) {
         throw new Error("speed 必须是 0-4 之间的整数（0 最快，4 最慢）。");
     }
-    const accessToken = await getAccessToken(appId);
-    await postWechatApi(MASS_SPEED_SET_URL, accessToken, { speed }, MASS_ERROR_HINTS);
+    await executeMass("speed/set", { speed }, appId);
     return buildMcpResponse(`群发速度已调整为 ${speed}。`);
 }

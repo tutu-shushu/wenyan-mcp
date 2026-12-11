@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 
+import fs from "node:fs/promises";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createServer } from "./mcpServer.js";
+import { createMassHttpServer } from "./massServer.js";
 import { globalStates } from "./utils.js";
+import pkg from "../package.json" with { type: "json" };
 
 /**
  * Start the server using stdio transport.
@@ -15,10 +18,63 @@ async function mainStdio() {
 }
 
 /**
+ * Start the HTTP server that exposes the mass-send endpoints and proxies
+ * the official publish endpoints.
+ */
+async function mainHttp(args: string[]) {
+    const argValue = (flag: string) => {
+        const index = args.indexOf(flag);
+        return index !== -1 && args[index + 1] && !args[index + 1].startsWith("--") ? args[index + 1] : undefined;
+    };
+
+    const port = Number(argValue("--port") || 3000);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("--port 必须是 1-65535 之间的整数。");
+    }
+
+    let apiKey = argValue("--api-key");
+    const apiKeyFile = argValue("--api-key-file");
+    if (apiKey && apiKeyFile) {
+        throw new Error("--api-key 与 --api-key-file 不能同时使用。");
+    }
+    if (apiKeyFile) {
+        apiKey = (await fs.readFile(apiKeyFile, "utf-8")).trim();
+        if (!apiKey) {
+            throw new Error("--api-key-file 文件内容为空。");
+        }
+    }
+
+    const upstreamServer = argValue("--upstream");
+    const server = createMassHttpServer({
+        port,
+        apiKey,
+        upstreamServer,
+        version: pkg.version,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, () => {
+            console.error(`[Init] Wenyan mass HTTP server listening on port ${port}...`);
+            if (upstreamServer) {
+                console.error(`[Init] Upstream publish server: ${upstreamServer}`);
+            }
+            resolve();
+        });
+    });
+}
+
+/**
  * Main entry point: parse command line arguments and start appropriate transport.
  */
 async function main() {
     const args = process.argv.slice(2);
+
+    if (args.includes("--serve")) {
+        await mainHttp(args);
+        return;
+    }
+
     const isClientMode = args.includes("--server");
 
     if (isClientMode) {
